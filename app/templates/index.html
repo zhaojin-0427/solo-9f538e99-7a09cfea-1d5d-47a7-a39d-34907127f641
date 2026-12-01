@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>折省走缝对位 · 制版助手</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark">✶</span>
+      <div>
+        <h1>折省走缝对位</h1>
+        <p class="sub">把折省后能缝在一起的位置，标回展开的纸样</p>
+      </div>
+    </div>
+    <div class="status" id="alignment-status" role="status" aria-live="polite"></div>
+  </header>
+
+  <main class="layout">
+    <section class="panel controls" aria-labelledby="setup-title">
+      <h2 id="setup-title">折法录入</h2>
+      <p class="hint">
+        从起缝点沿同一缝合方向以整数毫米量取。每侧最多 3 段彼此分开的省道，
+        折合时两端并到一点，省道内部不参与走缝。
+      </p>
+
+      <div class="side-grid">
+        <fieldset class="side-card" data-side="a">
+          <legend>缝线 A</legend>
+          <label class="field">
+            <span>缝线长度（mm）</span>
+            <input type="number" inputmode="numeric" step="1" min="1" max="100000"
+                   id="length-a" name="length-a">
+          </label>
+          <div class="darts" id="darts-a"></div>
+          <button type="button" class="ghost add-dart" data-side="a">＋ 添加省道</button>
+        </fieldset>
+
+        <fieldset class="side-card" data-side="b">
+          <legend>缝线 B</legend>
+          <label class="field">
+            <span>缝线长度（mm）</span>
+            <input type="number" inputmode="numeric" step="1" min="1" max="100000"
+                   id="length-b" name="length-b">
+          </label>
+          <div class="darts" id="darts-b"></div>
+          <button type="button" class="ghost add-dart" data-side="b">＋ 添加省道</button>
+        </fieldset>
+      </div>
+
+      <div class="row-actions">
+        <button type="button" id="apply-config" class="primary">更新折法并复核</button>
+        <button type="button" id="reset-all" class="ghost danger">清空重来</button>
+      </div>
+      <ul class="errors" id="config-errors" role="alert"></ul>
+    </section>
+
+    <section class="panel rulers" aria-labelledby="ruler-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="ruler-title">展开标尺</h2>
+          <p class="hint">
+            点任一侧标尺上的位置，标出对侧同一走缝距离的原位。省道内部不可选；
+            走到对侧折点时，两个端位一起标出。
+          </p>
+        </div>
+        <div class="legend">
+          <span><i class="sw sw-dart"></i>省道</span>
+          <span><i class="sw sw-fold"></i>折点</span>
+          <span><i class="sw sw-src"></i>点选位置</span>
+          <span><i class="sw sw-target"></i>对侧原位</span>
+          <span><i class="sw sw-mark"></i>已登记记号</span>
+        </div>
+      </div>
+
+      <div class="ruler-block" data-side="a">
+        <div class="ruler-label">
+          <strong>缝线 A</strong>
+          <span id="meta-a"></span>
+        </div>
+        <div class="ruler-wrap">
+          <div class="ruler" id="ruler-a" tabindex="0" role="application"
+               aria-label="缝线 A 展开标尺，方向键移动，回车选点"></div>
+          <div class="tick-row" id="ticks-a" aria-hidden="true"></div>
+        </div>
+      </div>
+
+      <div class="ruler-block" data-side="b">
+        <div class="ruler-label">
+          <strong>缝线 B</strong>
+          <span id="meta-b"></span>
+        </div>
+        <div class="ruler-wrap">
+          <div class="ruler" id="ruler-b" tabindex="0" role="application"
+               aria-label="缝线 B 展开标尺，方向键移动，回车选点"></div>
+          <div class="tick-row" id="ticks-b" aria-hidden="true"></div>
+        </div>
+      </div>
+
+      <div class="mapping" id="mapping" aria-live="polite">
+        <p class="placeholder">尚未点选。点标尺上任一可走缝位置开始对位。</p>
+      </div>
+      <div class="row-actions">
+        <button type="button" id="register-mark" class="primary" disabled>登记这对记号</button>
+      </div>
+      <ul class="errors" id="map-errors" role="alert"></ul>
+    </section>
+
+    <section class="panel marks" aria-labelledby="marks-title">
+      <div class="panel-head">
+        <div>
+          <h2 id="marks-title">纸样记号</h2>
+          <p class="hint">
+            记号记录纸样上已画的位置。改省后记号留在原位，只把对不上的标为待重画。
+          </p>
+        </div>
+        <button type="button" id="recheck" class="ghost">按当前折法复核</button>
+      </div>
+      <p class="summary" id="marks-summary"></p>
+      <ul class="mark-list" id="mark-list"></ul>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
