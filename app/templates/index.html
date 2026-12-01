@@ -64,7 +64,7 @@
           <h2 id="ruler-title">展开标尺</h2>
           <p class="hint">
             点任一侧标尺上的位置，标出对侧同一走缝距离的原位。省道内部不可选；
-            走到对侧折点时，两个端位一起标出。
+            走到对侧折点时，两个端位一起标出。长缝可先点中一个原位，再按走缝毫米放大它附近。
           </p>
         </div>
         <div class="legend">
@@ -74,6 +74,16 @@
           <span><i class="sw sw-target"></i>对侧原位</span>
           <span><i class="sw sw-mark"></i>已登记记号</span>
         </div>
+      </div>
+
+      <div class="zoom-controls" id="zoom-controls">
+        <label class="zoom-field" for="zoom-radius">两边各看</label>
+        <input type="number" inputmode="numeric" step="1" min="1"
+               id="zoom-radius" name="zoom-radius" value="10" aria-label="两边各看的走缝毫米数（正整数）">
+        <span class="zoom-field">mm 走缝</span>
+        <button type="button" id="zoom-in" class="ghost" disabled>放大选中点附近</button>
+        <button type="button" id="zoom-out" class="ghost" disabled>切回整尺</button>
+        <span class="zoom-status" id="zoom-status" role="status">整尺</span>
       </div>
 
       <div class="ruler-block" data-side="a">

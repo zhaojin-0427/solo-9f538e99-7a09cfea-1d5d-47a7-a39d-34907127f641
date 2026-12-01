@@ -43,6 +43,9 @@ class SessionState:
         self.config: dict = copy.deepcopy(DEFAULT_CONFIG)
         self.marks: list[dict] = []
         self.revision = 0
+        # 记号内容（列表或评估结果）每次变化时递增；前端据此缓存记号索引，
+        # 记号没变时重画标尺（调窗宽、点选）不必再逐条遍历全部记号。
+        self.marks_revision = 0
         self.last_seen = time.time()
 
     def evaluate_marks(self) -> None:
@@ -51,6 +54,7 @@ class SessionState:
             mark["status"] = result["status"]
             mark["reason"] = result["reason"]
             mark["walk"] = result["walk"]
+        self.marks_revision += 1
 
     def snapshot(self) -> dict:
         alignment = calc.alignment(self.config)
@@ -77,6 +81,7 @@ class SessionState:
             },
             "alignment": alignment,
             "marks": marks,
+            "marks_revision": self.marks_revision,
             "revision": self.revision,
         }
 
@@ -100,12 +105,14 @@ class SessionState:
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         self.marks.append(mark)
+        self.marks_revision += 1
         return mark
 
     def delete_mark(self, mark_id: str) -> None:
         for index, mark in enumerate(self.marks):
             if mark["id"] == mark_id:
                 del self.marks[index]
+                self.marks_revision += 1
                 return
         raise UnknownMark(mark_id)
 

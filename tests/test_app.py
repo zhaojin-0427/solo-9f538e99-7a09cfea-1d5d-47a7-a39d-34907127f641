@@ -366,6 +366,50 @@ def test_delete_mark(client):
     assert missing.status_code == 404
 
 
+# ---------- 记号版本号（前端图钉索引缓存依据） ----------
+
+
+def test_marks_revision_tracks_mark_changes(client):
+    assert client.get("/api/state").get_json()["marks_revision"] == 0
+
+    # 对位查询不触碰记号
+    post(client, "/api/config", valid_raw())
+    rev_after_config = client.get("/api/state").get_json()["marks_revision"]
+    post(client, "/api/map", {"side": "a", "x": 10})
+    assert client.get("/api/state").get_json()["marks_revision"] == rev_after_config
+
+    # 登记、删除都会推进版本号
+    post(client, "/api/marks", {"a": [10], "b": [10]})
+    rev_after_add = client.get("/api/state").get_json()["marks_revision"]
+    assert rev_after_add > rev_after_config
+    mark_id = client.get("/api/state").get_json()["marks"][0]["id"]
+    client.delete(f"/api/marks/{mark_id}", headers={"X-CSRF-Token": csrf(client)})
+    assert client.get("/api/state").get_json()["marks_revision"] > rev_after_add
+
+
+def test_marks_revision_advances_on_recheck_but_not_while_paused(client):
+    post(client, "/api/config", symmetric_raw())
+    post(client, "/api/marks", {"a": [40], "b": [40, 46]})
+    rev0 = client.get("/api/state").get_json()["marks_revision"]
+
+    # 等长复核：重新评估记号，版本号推进
+    post(client, "/api/recheck")
+    rev1 = client.get("/api/state").get_json()["marks_revision"]
+    assert rev1 > rev0
+
+    # 不等长：评估冻结，记号内容不变，版本号不动
+    paused = symmetric_raw()
+    paused["side_a"]["darts"] = [{"start": 40, "end": 47}]
+    post(client, "/api/config", paused)
+    rev2 = client.get("/api/state").get_json()["marks_revision"]
+    assert rev2 == rev1
+
+    # 暂停中复核被拒绝，版本号仍不动
+    response = post(client, "/api/recheck")
+    assert response.status_code == 409
+    assert client.get("/api/state").get_json()["marks_revision"] == rev2
+
+
 def test_sessions_are_isolated(client):
     post(client, "/api/config", valid_raw())
     post(client, "/api/marks", {"a": [10], "b": [10]})

@@ -7,6 +7,10 @@ const state = {
   selected: null,      // { side: "a"|"b", x: number, walk: number }
   mapping: null,       // /api/map 的结果
   pendingConfig: null,
+  // 放大窗口：{ radius: 正整数（两侧各看的走缝毫米）, anchor: { side, x } }
+  // anchor 是放大时点中的展开原位；窗口 = walk(anchor) ± radius，截到 [0, 折后长]。
+  zoom: null,
+  markIndexCache: null, // { rev, a: [{x, mark}...], b: [...] } 按展开原位排序
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -84,6 +88,12 @@ function applySnapshot(data) {
     // 折法变了，旧的选中位置/映射已失效
     state.selected = null;
     state.mapping = null;
+    if (state.zoom && !zoomAnchorValid(data, state.zoom.anchor)) {
+      // 改省后：放大时点中的展开原位落入省道内部、越界，
+      // 或两侧折后不等长 —— 回到整尺；否则保留 anchor 按新折法重新定窗。
+      state.zoom = null;
+      toast("折法已变，放大时的选中原位失效或两侧不等长，已切回整尺。", true);
+    }
   }
   renderConfig();
   renderRulers();
@@ -91,6 +101,65 @@ function applySnapshot(data) {
   renderMarks();
   renderAlignment();
   updateRegisterButton();
+}
+
+// ---------- 放大窗口的几何（与 app/calc.py 同规则的纯函数） ----------
+
+function sideDataFor(side) {
+  return state.data.sides[side];
+}
+
+// 展开原位 x 的折后走缝距离；省道内部或越界返回 null。
+function walkOfFlat(sideData, x) {
+  if (!Number.isInteger(x) || x < 0 || x > sideData.length) return null;
+  let consumed = 0;
+  for (const dart of sideData.darts) {
+    if (x < dart.start) return x - consumed;
+    if (x === dart.start) return dart.start - consumed;
+    if (x < dart.end) return null;
+    consumed += dart.end - dart.start;
+    if (x === dart.end) return x - consumed;
+  }
+  return x - consumed;
+}
+
+// 折后走缝距离对应的展开原位数组：普通位置 1 个，折点处为省道两端 2 个。
+function flatRangeForWalk(sideData, walk) {
+  if (!Number.isInteger(walk) || walk < 0 || walk > sideData.folded_length) return [];
+  let consumed = 0;
+  for (const dart of sideData.darts) {
+    const foldWalk = dart.start - consumed;
+    if (walk < foldWalk) return [walk + consumed];
+    if (walk === foldWalk) return [dart.start, dart.end];
+    consumed += dart.end - dart.start;
+  }
+  return [walk + consumed];
+}
+
+function zoomAnchorValid(data, anchor) {
+  if (data.alignment.state !== "ready") return false;
+  return walkOfFlat(data.sides[anchor.side], anchor.x) !== null;
+}
+
+// 当前走缝窗口 { lo, hi }（已截到起止缝点）；整尺时返回 null。
+function currentWindow() {
+  if (!state.zoom || !state.data) return null;
+  if (!zoomAnchorValid(state.data, state.zoom.anchor)) return null;
+  const walk = walkOfFlat(sideDataFor(state.zoom.anchor.side), state.zoom.anchor.x);
+  const folded = state.data.alignment.folded_a; // ready 时两侧折后等长
+  const radius = state.zoom.radius;
+  return { lo: Math.max(0, walk - radius), hi: Math.min(folded, walk + radius) };
+}
+
+// 该侧当前可见的展开原位区间。窗口边缘落在折点时，反解数组含省道两端，
+// 因此两个端位都在窗内、看得见也选得到。
+function visibleRange(side) {
+  const sideData = sideDataFor(side);
+  const win = currentWindow();
+  if (!win) return { lo: 0, hi: sideData.length };
+  const loPoints = flatRangeForWalk(sideData, win.lo);
+  const hiPoints = flatRangeForWalk(sideData, win.hi);
+  return { lo: loPoints[0], hi: hiPoints[hiPoints.length - 1] };
 }
 
 function renderAlignment() {
@@ -202,26 +271,65 @@ function markPending() {
 
 // ---------- 标尺 ----------
 
-function xToPercent(x, length) {
-  return Math.max(0, Math.min(100, (x / length) * 100));
+// 记号索引：记号没变（marks_revision 不变）时复用，
+// 调窗宽、点选重画标尺都不必再逐条遍历全部记号。
+function markIndex() {
+  const rev = state.data.marks_revision;
+  const cache = state.markIndexCache;
+  if (cache && cache.rev === rev) return cache;
+  const a = [];
+  const b = [];
+  for (const mark of state.data.marks) {
+    for (const x of mark.a) a.push({ x, mark });
+    for (const x of mark.b) b.push({ x, mark });
+  }
+  a.sort((p, q) => p.x - q.x);
+  b.sort((p, q) => p.x - q.x);
+  state.markIndexCache = { rev, a, b };
+  return state.markIndexCache;
+}
+
+// 二分取该侧展开原位落在 [lo, hi] 内的记号端点。待重画记号同样
+// 按该侧自己的展开原位判断，与走缝距离无关。
+function markPinsInRange(side, lo, hi) {
+  const arr = markIndex()[side];
+  let first = 0;
+  let last = arr.length;
+  while (first < last) {
+    const mid = (first + last) >> 1;
+    if (arr[mid].x < lo) first = mid + 1;
+    else last = mid;
+  }
+  const out = [];
+  for (let i = first; i < arr.length && arr[i].x <= hi; i += 1) out.push(arr[i]);
+  return out;
 }
 
 function renderRulers() {
-  const { sides, config, marks, alignment } = state.data;
+  const { sides, alignment } = state.data;
   const paused = alignment.state !== "ready";
+  const win = currentWindow();
   for (const side of ["a", "b"]) {
     const data = sides[side];
-    const length = config[`side_${side}`].length;
+    const range = visibleRange(side);
+    const span = Math.max(1, range.hi - range.lo);
+    const pct = (x) => Math.max(0, Math.min(100, ((x - range.lo) / span) * 100));
     const ruler = $(`#ruler-${side}`);
     ruler.classList.toggle("paused", paused);
+    ruler.classList.toggle("zoomed", Boolean(win));
     ruler.textContent = "";
 
     ruler.appendChild(el("div", { class: "seam-line" }));
 
     for (const dart of data.darts) {
+      // 窗口端点由有效走缝距离反解，不会切进省道内部：省道要么整段在窗内、
+      // 要么整段在窗外；这里仍按窗裁剪一次作保险。
+      if (dart.end < range.lo || dart.start > range.hi) continue;
+      const dLo = Math.max(dart.start, range.lo);
+      const dHi = Math.min(dart.end, range.hi);
       const zone = el("div", {
         class: "dart-zone",
-        style: `left:${xToPercent(dart.start, length)}%; width:${xToPercent(dart.end - dart.start, length)}%`,
+        style: `left:${pct(dLo)}%; width:${pct(dHi) - pct(dLo)}%`,
         "data-label": `${dart.start}–${dart.end}`,
       });
       ruler.appendChild(zone);
@@ -229,25 +337,24 @@ function renderRulers() {
     for (const fold of data.fold_points) {
       // 展开标尺上省道两端即折点两端；折后它们并在同一走缝位置。
       for (const x of [fold.start, fold.end]) {
+        if (x < range.lo || x > range.hi) continue;
         ruler.appendChild(el("div", {
           class: "fold-pin",
-          style: `left:${xToPercent(x, length)}%`,
+          style: `left:${pct(x)}%`,
           title: `折点：原位 ${fold.start} / ${fold.end} mm → 折后 ${fold.walk} mm`,
         }));
       }
     }
 
-    // 已登记记号（不含当前选中）
-    for (const mark of marks) {
-      for (const x of mark[side]) {
-        const kind = mark.status === "registered" ? "registered" : "redraw";
-        const pin = el("div", {
-          class: `pin mark ${kind === "redraw" ? "redraw" : ""} ${paused ? "dim" : ""}`,
-          style: `left:${xToPercent(x, length)}%`,
-          title: `记号 ${mark.id.slice(0, 4)}：${x} mm`,
-        });
-        ruler.appendChild(pin);
-      }
+    // 已登记记号（不含当前选中）：只为窗内原位生成图钉节点，
+    // 待重画记号也按该侧展开原位判断。
+    for (const { x, mark } of markPinsInRange(side, range.lo, range.hi)) {
+      const pin = el("div", {
+        class: `pin mark ${mark.status === "redraw" ? "redraw" : ""} ${paused ? "dim" : ""}`,
+        style: `left:${pct(x)}%`,
+        title: `记号 ${mark.id.slice(0, 4)}：${x} mm`,
+      });
+      ruler.appendChild(pin);
     }
 
     const selectedHere = state.selected && state.selected.side === side;
@@ -256,58 +363,66 @@ function renderRulers() {
       for (const point of state.mapping.target.points) targets.push(point);
     }
 
-    if (selectedHere) {
+    if (selectedHere && state.selected.x >= range.lo && state.selected.x <= range.hi) {
       ruler.appendChild(el("div", {
         class: "pin source",
-        style: `left:${xToPercent(state.selected.x, length)}%`,
+        style: `left:${pct(state.selected.x)}%`,
       }));
       const label = el("div", {
         class: "pin-label",
-        style: `left:${xToPercent(state.selected.x, length)}%`,
+        style: `left:${pct(state.selected.x)}%`,
         text: `${state.selected.x} mm`,
       });
       ruler.appendChild(label);
     }
     targets.forEach((point, index) => {
+      if (point.x < range.lo || point.x > range.hi) return;
       ruler.appendChild(el("div", {
         class: `pin target ${point.kind}`,
-        style: `left:${xToPercent(point.x, length)}%`,
+        style: `left:${pct(point.x)}%`,
         title: `${point.label}：${point.x} mm`,
       }));
       // 折点两端相隔很近，标签上下错开避免重叠
       const bottom = targets.length > 1 ? (index === 0 ? 40 : 6) : 12;
       ruler.appendChild(el("div", {
         class: "pin-label",
-        style: `left:${xToPercent(point.x, length)}%; bottom:${bottom}px`,
+        style: `left:${pct(point.x)}%; bottom:${bottom}px`,
         text: `${point.x} mm · ${point.label}`,
       }));
     });
 
-    renderTicks(side, length, data);
-    $(`#meta-${side}`).textContent =
-      `展开 ${length} mm · 省道 ${data.total_dart_width} mm · 折后 ${data.folded_length} mm`;
+    renderTicks(side, range.lo, range.hi, pct);
+    // 键盘光标保持在可见窗内
+    const cursor = Number(ruler.dataset.cursor ?? NaN);
+    if (!(cursor >= range.lo && cursor <= range.hi)) {
+      ruler.dataset.cursor = String(Math.round((range.lo + range.hi) / 2));
+    }
+    $(`#meta-${side}`).textContent = win
+      ? `窗内展开 ${range.lo}–${range.hi} mm · 全长 ${data.length} mm · 折后 ${data.folded_length} mm`
+      : `展开 ${data.length} mm · 省道 ${data.total_dart_width} mm · 折后 ${data.folded_length} mm`;
   }
+  renderZoomControls(win);
 }
 
-function renderTicks(side, length, data) {
+// 刻度始终标注展开原位（放大时亦然），窗口端点也补刻度。
+function renderTicks(side, lo, hi, pct) {
   const host = $(`#ticks-${side}`);
   host.textContent = "";
-  const step = niceStep(length);
-  for (let x = 0; x <= length; x += step) {
+  const step = niceStep(Math.max(1, hi - lo));
+  const ticks = new Set();
+  for (let x = Math.ceil(lo / step) * step; x <= hi; x += step) ticks.add(x);
+  ticks.add(lo);
+  ticks.add(hi);
+  for (const x of [...ticks].sort((p, q) => p - q)) {
     host.appendChild(el("span", {
-      style: `left:${xToPercent(x, length)}%`,
+      style: `left:${pct(x)}%`,
       text: String(x),
     }));
   }
-  if (length % step !== 0) {
-    host.appendChild(el("span", {
-      style: `left:100%`, text: String(length),
-    }));
-  }
 }
 
-function niceStep(length) {
-  const raw = length / 6;
+function niceStep(span) {
+  const raw = span / 6;
   const candidates = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000, 2000, 5000];
   for (const c of candidates) if (c >= raw) return c;
   return 10000;
@@ -316,9 +431,9 @@ function niceStep(length) {
 function pointToMm(event, side) {
   const ruler = $(`#ruler-${side}`);
   const rect = ruler.getBoundingClientRect();
-  const length = state.data.config[`side_${side}`].length;
+  const range = visibleRange(side);
   const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-  return Math.round(ratio * length);
+  return Math.round(range.lo + ratio * (range.hi - range.lo));
 }
 
 function isInsideDart(x, darts) {
@@ -346,9 +461,64 @@ async function selectPoint(side, x) {
   }
   state.selected = { side, x, walk: result.data.source.walk };
   state.mapping = result.data;
+  if (state.zoom) {
+    // 放大中点中新位置：窗口跟着最近点中的展开原位重新定窗
+    state.zoom.anchor = { side, x };
+  }
   renderRulers();
   renderMapping();
   updateRegisterButton();
+}
+
+// ---------- 放大窗口控件 ----------
+
+// 读取「两边各看多少走缝毫米」：必须是正整数。
+function readZoomRadius(quiet = false) {
+  const raw = $("#zoom-radius").value;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    if (!quiet) toast("窗宽需为正整数毫米（两边各看的走缝距离）。", true);
+    return null;
+  }
+  return n;
+}
+
+function enterZoom() {
+  if (!state.data || state.data.alignment.state !== "ready") {
+    toast("两侧折后不等长，对位暂停，不能放大。", true);
+    return;
+  }
+  if (!state.selected) {
+    toast("先在标尺上点中一个有效原位，再放大它附近。", true);
+    return;
+  }
+  const radius = readZoomRadius();
+  if (radius === null) return;
+  state.zoom = { radius, anchor: { side: state.selected.side, x: state.selected.x } };
+  renderRulers();
+}
+
+function exitZoom() {
+  state.zoom = null;
+  renderRulers();
+}
+
+function renderZoomControls(win) {
+  const ready = state.data.alignment.state === "ready";
+  const zoomed = Boolean(win);
+  $("#zoom-in").disabled = !ready || !state.selected;
+  $("#zoom-in").textContent = zoomed ? "以选中点重新定窗" : "放大选中点附近";
+  $("#zoom-out").disabled = !zoomed;
+  const status = $("#zoom-status");
+  if (zoomed) {
+    const anchor = state.zoom.anchor;
+    const walk = walkOfFlat(sideDataFor(anchor.side), anchor.x);
+    status.textContent =
+      `放大中：走缝 ${win.lo}–${win.hi} mm（锚点 ${anchor.side === "a" ? "A" : "B"} `
+      + `${anchor.x} mm → 走缝 ${walk} mm，两边各 ${state.zoom.radius} mm）`;
+  } else {
+    status.textContent = state.zoom ? "整尺（锚点失效）" : "整尺";
+  }
 }
 
 function renderMapping() {
@@ -499,14 +669,14 @@ function bind() {
       selectPoint(side, x);
     });
     ruler.addEventListener("keydown", (event) => {
-      const { length } = state.data.config[`side_${side}`];
-      const cursor = Number(ruler.dataset.cursor ?? 0);
+      const range = visibleRange(side);
+      const cursor = Number(ruler.dataset.cursor ?? range.lo);
       let next = cursor;
       const step = event.shiftKey ? 10 : 1;
-      if (event.key === "ArrowRight") next = Math.min(length, cursor + step);
-      else if (event.key === "ArrowLeft") next = Math.max(0, cursor - step);
-      else if (event.key === "Home") next = 0;
-      else if (event.key === "End") next = length;
+      if (event.key === "ArrowRight") next = Math.min(range.hi, cursor + step);
+      else if (event.key === "ArrowLeft") next = Math.max(range.lo, cursor - step);
+      else if (event.key === "Home") next = range.lo;
+      else if (event.key === "End") next = range.hi;
       else if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         selectPoint(side, cursor);
@@ -560,12 +730,24 @@ function bind() {
     state.pendingConfig = false;
     state.selected = null;
     state.mapping = null;
+    state.zoom = null; // 清空重来：直接回到整尺
     $("#apply-config").textContent = "更新折法并复核";
     applySnapshot(result.data);
     toast(result.data.message || "已清空");
   });
 
   $("#register-mark").addEventListener("click", registerMark);
+
+  // 放大控件：进入/退出放大；放大中改窗宽立即按当前锚点重定窗
+  $("#zoom-in").addEventListener("click", enterZoom);
+  $("#zoom-out").addEventListener("click", exitZoom);
+  $("#zoom-radius").addEventListener("input", () => {
+    if (!state.zoom) return;
+    const radius = readZoomRadius(true); // 输入过程中不打扰，非法值先不应用
+    if (radius === null) return;
+    state.zoom.radius = radius;
+    renderRulers();
+  });
 
   $("#recheck").addEventListener("click", async () => {
     const result = await api("/api/recheck", { method: "POST" });
